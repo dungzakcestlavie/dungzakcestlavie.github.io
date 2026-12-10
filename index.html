@@ -3142,6 +3142,11 @@ html:not(.is-ipad) [data-viewer-close]{
     outline-offset: 2px;
   }
 }
+/* 2026-12-10 GOLD SCROLLBAR v8 — no smooth scroll / text selection while dragging the rail only. */
+html.dz-rail-dragging, html.dz-rail-dragging body { scroll-behavior: auto !important; }
+html.dz-rail-dragging body { -webkit-user-select: none !important; user-select: none !important; }
+/* Remember each card's real size once rendered so page height (= rail range) stays stable. */
+.w-card, .work-card, .r-item, .report-card { contain-intrinsic-size: auto 360px auto 520px; }
 </style>
 
   <!-- 2026-11-22 (a11y-bio1): Artist Bio 저시력 접근성(글자 100~400%·고대비·KR+EN·초점). 이 줄과 <script src="/a11y/bio-a11y.js?v=20261122-1" defer></script>
@@ -4347,6 +4352,23 @@ html:not(.is-ipad) [data-viewer-close]{
     worksEndCallbacks.set(end, loadNext);
     worksEndObserver.observe(end);
   }
+
+  /* 2026-12-10 GOLD SCROLLBAR v8 hook — PC gold rail only.
+     Appends the remaining (not yet rendered) cards of the ACTIVE Works panel
+     so the rail's bottom equals the true end of the archive. Same data, same
+     order, same card builder; thumbnails stay lazy (IntersectionObserver). */
+  window.__dzRenderActiveWorksAll = function () {
+    const panel = $('#works .tabpanel.active');
+    const key = panel?.dataset.panelKey;
+    const grid = panel?.querySelector('.w-grid');
+    const items = key ? worksByPanel[key] : null;
+    if (!panel || !grid || !Array.isArray(items)) return false;
+    if (Number(panel.dataset.renderedCount || 0) >= items.length) return false;
+    appendWorkCards(panel, grid, items, key, items.length);
+    const end = panel.querySelector('.works-end');
+    if (end) { worksEndObserver?.unobserve(end); end.remove(); }
+    return true;
+  };
 
   /* THUMBNAIL AUTO-RECOVERY (raw.githubusercontent.com intermittent fetch fail fix)
      Root cause: GitHub Raw occasionally fails a single image fetch (more
@@ -6019,7 +6041,7 @@ try { initGlobalKeys(); } catch (e) { console.error(e); }
 
 
 <script>
-/* DZ WORKS + REPORTS PC SCROLLBAR v5 — geometry uses VIEWPORT HEIGHT, not
+/* DZ WORKS + REPORTS PC SCROLLBAR v8 (2026-12-10 zero-delay drag; base v5) — geometry uses VIEWPORT HEIGHT, not
    body.clientHeight (which can be almost document-height on this page).
    The BODY remains the same scroll host used by the mouse wheel. */
 (() => {
@@ -6030,7 +6052,7 @@ try { initGlobalKeys(); } catch (e) { console.error(e); }
   const desktop = matchMedia('(min-width: 1024px) and (hover: hover) and (pointer: fine)');
   const rail = document.createElement('div');
   rail.id = 'dz-works-scrollbar';
-  rail.dataset.revision = '20261013-v7-origin-precision';
+  rail.dataset.revision = '20261210-v8-zero-delay';
   rail.dataset.visible = 'false';
   rail.dataset.scrollable = 'false';
   rail.setAttribute('aria-disabled', 'true');
@@ -6046,19 +6068,28 @@ try { initGlobalKeys(); } catch (e) { console.error(e); }
   rail.appendChild(thumb);
   document.body.appendChild(rail);
 
+  /* v8 (2026-12-10) ZERO-DELAY DRAG
+     - v7 Origins fine-drag (factor .18 / 36px cap) REMOVED: it was the cause of
+       the slow drag. Every panel now maps pointer -> page 1:1 (absolute).
+     - Track click jumps immediately to the clicked position (all panels).
+     - Remaining lazy Works cards are appended on rail hover/press so the
+       rail's top/bottom == true top/bottom of the whole archive.
+     - Drag writes are coalesced to one rAF per frame; no layout reads per
+       pointermove; smooth scrolling forced off only while dragging.
+     Wheel / trackpad / touch scrolling stay native and untouched. */
   let frame = 0;
   let pointerId = null;
   let pointerOffset = 0;
-  let dragHost = null;
-  let originPointerY = null;
-  // Origins only: a long archive needs fine control when dragging its thumb.
-  // Wheel/trackpad, keyboard and other Works panels keep their existing behavior.
-  const ORIGIN_DRAG_FACTOR = .18;
-  const ORIGIN_MAX_PX_PER_POINTER_PX = 36;
-  const originsActive = () => works.classList.contains('is-active') &&
-    document.getElementById('panel-origin')?.classList.contains('active');
+  let drag = null;
+  let pendingY = null;
+  let dragFrame = 0;
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const viewportHeight = () => document.documentElement.clientHeight || innerHeight;
+  const renderAllWorks = () => {
+    if (!works.classList.contains('is-active')) return;
+    if (typeof window.__dzRenderActiveWorksAll !== 'function') return;
+    try { window.__dzRenderActiveWorksAll(); } catch (_) {}
+  };
 
   function host() {
     const body = document.body;
@@ -6118,75 +6149,73 @@ try { initGlobalKeys(); } catch (e) { console.error(e); }
     if (!scrollable) return null;
     return {...m, railHeight, thumbHeight, travel, top};
   }
-  function schedule() { if (!frame) frame = requestAnimationFrame(update); }
-  function seek(localY, m) {
-    if (!m || m.travel <= 0) return;
-    const scrollTo = clamp(localY, 0, m.travel) / m.travel * m.max;
-    m.scroller.scrollTop = scrollTo;
-    // Keep indicator in sync immediately, even on browsers that delay scroll events.
-    schedule();
+  function tick() {
+    frame = 0;
+    if (drag) return; // during drag the thumb is driven by the pointer only
+    update();
   }
+  function schedule() { if (!frame) frame = requestAnimationFrame(tick); }
+  function flushDrag() {
+    dragFrame = 0;
+    if (!drag || pendingY === null) return;
+    const s = drag.scroller;
+    const viewport = viewportHeight();
+    const max = Math.max(0, Math.max(s.scrollHeight, viewport) - viewport);
+    const y = clamp(pendingY - pointerOffset, 0, drag.travel);
+    const top = drag.travel > 0 ? (y / drag.travel) * max : 0;
+    s.scrollTop = top;
+    thumb.style.transform = `translate3d(0, ${y}px, 0)`;
+    rail.setAttribute('aria-valuemax', String(Math.round(max)));
+    rail.setAttribute('aria-valuenow', String(Math.round(top)));
+  }
+  function queueDrag(localY) {
+    pendingY = localY;
+    if (!dragFrame) dragFrame = requestAnimationFrame(flushDrag);
+  }
+  // Desktop hover always precedes a press: settle the full archive height first.
+  rail.addEventListener('pointerenter', () => {
+    if (rail.dataset.visible === 'true') { renderAllWorks(); schedule(); }
+  });
   rail.addEventListener('pointerdown', event => {
     if (event.button !== 0 || rail.dataset.visible !== 'true') return;
+    renderAllWorks();
     const m = update();
     if (!m) return;
     event.preventDefault();
-    const localY = event.clientY - rail.getBoundingClientRect().top;
+    const railTop = rail.getBoundingClientRect().top;
+    const localY = event.clientY - railTop;
     const thumbY = m.travel * m.top / m.max;
-    pointerOffset = localY >= thumbY && localY <= thumbY + m.thumbHeight
-      ? localY - thumbY : m.thumbHeight / 2;
+    const onThumb = localY >= thumbY && localY <= thumbY + m.thumbHeight;
+    pointerOffset = onThumb ? localY - thumbY : m.thumbHeight / 2;
     pointerId = event.pointerId;
-    dragHost = m.scroller;
+    drag = { scroller: m.scroller, railTop, travel: m.travel };
     rail.dataset.dragging = 'true';
-    rail.setPointerCapture(event.pointerId);
-    if (originsActive()) {
-      originPointerY = event.clientY;
-      // Track clicks move by one viewing step, not hundreds of artworks.
-      if (localY < thumbY || localY > thumbY + m.thumbHeight) {
-        const direction = localY < thumbY ? -1 : 1;
-        m.scroller.scrollTop = clamp(m.top + direction * m.viewport * .85, 0, m.max);
-        schedule();
-      }
-    } else {
-      originPointerY = null;
-      seek(localY - pointerOffset, m);
-    }
+    document.documentElement.classList.add('dz-rail-dragging');
+    try { rail.setPointerCapture(event.pointerId); } catch (_) {}
+    if (!onThumb) { pendingY = localY; flushDrag(); } // track click: jump now
   });
   rail.addEventListener('pointermove', event => {
-    if (event.pointerId !== pointerId) return;
-    const m = update();
-    if (!m || m.scroller !== dragHost) return;
-    if (originsActive()) {
-      // Incremental relative drag remains precise even while Origins cards
-      // are being added and the document height grows dynamically.
-      const deltaY = event.clientY - (originPointerY ?? event.clientY);
-      originPointerY = event.clientY;
-      const normalPixels = m.max / Math.max(1, m.travel);
-      const finePixels = Math.max(1, Math.min(
-        normalPixels * ORIGIN_DRAG_FACTOR, ORIGIN_MAX_PX_PER_POINTER_PX));
-      m.scroller.scrollTop = clamp(m.top + deltaY * finePixels, 0, m.max);
-      schedule();
-    } else {
-      seek(event.clientY - rail.getBoundingClientRect().top - pointerOffset, m);
-    }
+    if (event.pointerId !== pointerId || !drag) return;
+    queueDrag(event.clientY - drag.railTop);
   });
+  function endDrag() {
+    if (dragFrame) { cancelAnimationFrame(dragFrame); flushDrag(); }
+    pointerId = null;
+    drag = null;
+    pendingY = null;
+    delete rail.dataset.dragging;
+    document.documentElement.classList.remove('dz-rail-dragging');
+    schedule();
+  }
   function release(event) {
     if (event.pointerId !== pointerId) return;
-    pointerId = null;
-    dragHost = null;
-    originPointerY = null;
-    delete rail.dataset.dragging;
     if (rail.hasPointerCapture(event.pointerId)) rail.releasePointerCapture(event.pointerId);
+    endDrag();
   }
   rail.addEventListener('pointerup', release);
   rail.addEventListener('pointercancel', release);
   rail.addEventListener('lostpointercapture', event => {
-    if (event.pointerId === pointerId) {
-      pointerId = null;
-      dragHost = null;
-      originPointerY = null;
-      delete rail.dataset.dragging;
-    }
+    if (event.pointerId === pointerId) endDrag();
   });
   rail.addEventListener('keydown', event => {
     const m = update();

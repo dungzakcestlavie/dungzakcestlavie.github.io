@@ -606,6 +606,34 @@
       padding: 8px 9px 18px;
       border-top:1px solid rgba(255,255,255,.045);
     }
+    .w-artist{
+      font-size: .82em;
+      font-weight: 600;
+      line-height: 1.35;
+      color: var(--gold2);
+      margin: 0 0 5px;
+      overflow-wrap: anywhere;
+    }
+    #lf-artist-credit{
+      position: absolute;
+      left: 50%;
+      bottom: calc(10px + var(--safe-bot));
+      transform: translateX(-50%);
+      z-index: 10000;
+      width: max-content;
+      max-width: calc(100% - 48px - var(--safe-left) - var(--safe-right));
+      box-sizing: border-box;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(2,6,18,.88);
+      color: var(--gold2);
+      text-align: center;
+      font-size: clamp(11px, 2.6vw, 14px);
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+      pointer-events: none;
+    }
+    #lf-artist-credit[hidden]{ display:none !important; }
     .w-title{
       font-weight: 500;
       color: rgba(233,213,155,.92);
@@ -3488,6 +3516,7 @@ html:not(.is-ipad) [data-viewer-close]{
     <div id="lf-stage">
       <img id="lf-image" draggable="false" alt="">
     </div>
+    <div id="lf-artist-credit" hidden></div>
   </div>
 
   <footer>
@@ -4078,6 +4107,8 @@ html:not(.is-ipad) [data-viewer-close]{
     return {
       id,
       section_id: sectionId,
+      artist_kr: String(item.artist_kr ?? '').trim(),
+      artist_en: String(item.artist_en ?? '').trim(),
       title_kr: String(item.title_kr ?? '').trim(),
       title_en: String(item.title_en ?? '').trim(),
       material_kr: String(item.material_kr ?? '').trim(),
@@ -4100,6 +4131,20 @@ html:not(.is-ipad) [data-viewer-close]{
     return span;
   }
 
+  // Optional artist credit. Existing works without a credit remain unchanged.
+  function appendWorkArtist(parent, work) {
+    const kr = String(work?.artist_kr ?? '').trim();
+    const en = String(work?.artist_en ?? '').trim();
+    if (!kr && !en) return false;
+    if (!kr || !en || kr === en) {
+      parent.textContent = kr || en;
+    } else {
+      appendTextSpan(parent, 'ko', kr);
+      appendTextSpan(parent, 'en', en);
+    }
+    return true;
+  }
+
   function makeWorkCard(raw, key, index) {
     const item = normalizeWorkCardItem(raw);
     const isOrigin = key === 'origin';
@@ -4119,6 +4164,8 @@ html:not(.is-ipad) [data-viewer-close]{
     const cardWork = {
       id: item.id,
       section_id: item.section_id,
+      artist_kr: item.artist_kr,
+      artist_en: item.artist_en,
       title_kr: item.title_kr,
       title_en: item.title_en,
       material_kr: item.material_kr,
@@ -4161,8 +4208,8 @@ html:not(.is-ipad) [data-viewer-close]{
     card.appendChild(img);
 
     if (!isOrigin) {
-      const captionKr = [item.title_kr, item.material_kr, item.size_kr, item.year].filter(Boolean).join('\n');
-      const captionEn = [item.title_en, item.material_en, item.size_en, item.year].filter(Boolean).join('\n');
+      const captionKr = [item.artist_kr || item.artist_en, item.title_kr, item.material_kr, item.size_kr, item.year].filter(Boolean).join('\n');
+      const captionEn = [item.artist_en || item.artist_kr, item.title_en, item.material_en, item.size_en, item.year].filter(Boolean).join('\n');
       card.setAttribute('data-cap-kr', captionKr);
       card.setAttribute('data-cap-en', captionEn);
 
@@ -4182,6 +4229,9 @@ html:not(.is-ipad) [data-viewer-close]{
       appendTextSpan(sub, 'ko', subKr);
       appendTextSpan(sub, 'en', subEn);
 
+      const artist = document.createElement('div');
+      artist.className = 'w-artist';
+      if (appendWorkArtist(artist, item)) meta.appendChild(artist);
       meta.appendChild(title);
       meta.appendChild(sub);
       card.appendChild(meta);
@@ -4789,6 +4839,11 @@ html:not(.is-ipad) [data-viewer-close]{
 
     markViewerBusy();
     lbIndex = index;
+    const credit = $('#lf-artist-credit');
+    if (credit) {
+      credit.replaceChildren();
+      credit.hidden = !appendWorkArtist(credit, lbItems[index]);
+    }
     lbOpenFrom = lbItems[index].card || (lbItems[index].id ? ensureWorkCardRenderedForReturn(lbItems[index].id) : null);
     if (lbItems[index]) lbItems[index].card = lbOpenFrom;
     lastViewedWorkId = lbItems[index].id || lbOpenFrom?.dataset?.workId || lbOpenFrom?.dataset?.id || lastViewedWorkId;
@@ -4924,6 +4979,8 @@ html:not(.is-ipad) [data-viewer-close]{
           id,
           src: imgZoom || imgStd,
           standardSrc: imgStd,
+          artist_kr: Number(item.section_id) === 0 ? '' : item.artist_kr,
+          artist_en: Number(item.section_id) === 0 ? '' : item.artist_en,
           alt: item.title_kr || item.title_en || id || `Artwork ${index + 1}`
         };
       });
@@ -4939,6 +4996,8 @@ html:not(.is-ipad) [data-viewer-close]{
         id: parsed?.id || c.dataset.workId || c.dataset.id || '',
         src: c.getAttribute('data-img') || parsed?.zoom || parsed?.image || fallbackSrc,
         standardSrc: parsed?.image || fallbackSrc,
+        artist_kr: Number(parsed?.section_id) === 0 ? '' : parsed?.artist_kr,
+        artist_en: Number(parsed?.section_id) === 0 ? '' : parsed?.artist_en,
         alt: parsed?.title_kr || parsed?.title_en || parsed?.id || c.dataset.id || ''
       };
     });
